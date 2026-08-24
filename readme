@@ -1,0 +1,110 @@
+***Text RAG Pipeline & History-Aware Generation***
+A foundational implementation of a Retrieval-Augmented Generation (RAG) pipeline built with Python, LangChain, ChromaDB, HuggingFace Embeddings, and Groq LLM.
+
+This repository demonstrates the step-by-step transition from raw text ingestion and similarity retrieval to a full conversational RAG system capable of multi-turn chat history contextualization and citation tracking.
+
+*Tech Stack*
+Orchestration: LangChain
+Vector Database: ChromaDB
+Embeddings: HuggingFace Embeddings (all-MiniLM-L6-v2)
+LLM: ChatGroq (openai/gpt-oss-20b / llama3-70b-8192)
+Environment Management: Python dotenv
+
+
+*1. Basic Data Ingestion (ingestion_pipeline.py)*
+Source Documents: Reads raw .txt files located inside the docs/ folder.
+
+Text Chunking: Uses RecursiveCharacterTextSplitter to split text files into fixed-size chunks (1000 characters).
+
+Vector Storage: Generates embeddings using sentence-transformers/all-MiniLM-L6-v2 via HuggingFace and persists vectors into a local ChromaDB instance (db/chroma_db) using cosine similarity.
+
+*2. Basic Retrieval (retrieval_pipeline.py)*
+Vector Search: Performs standalone similarity queries against the ChromaDB collection using a defined similarity_score_threshold.
+
+Experimentation: Useful for testing chunk retrieval relevance and tuning threshold parameters independently of the LLM generation step.
+
+Contextual Query Reformulation: Uses create_history_aware_retriever to transform brief follow-up queries (e.g., "Which year?") into full standalone search queries based on chat history before querying the vector database.
+
+Pre-Retrieval Guardrail: Validates whether retrieved document chunks meet the similarity_score_threshold prior to LLM invocation, preventing off-topic responses when relevant context is missing.
+
+Strict Grounding Prompt: Instructs the LLM to strictly decline answering if the context is insufficient, bypassing pre-trained parametric memory.
+
+Session-Based State Management: Uses InMemoryChatMessageHistory to isolate multi-turn user sessions via dynamic session IDs.
+
+Interactive Citations Terminal: Option to inspect source file names, page numbers, and snippet previews for all retrieved chunks.
+
+*3. Document Ingestion Pipeline (IngestionPipeline.py)*
+
+The ingestion pipeline converts raw PDF documents into searchable vector representations while offloading heavy visual payloads to a local Redis cache.
+
+PDF Partitioning & Extraction: Uses unstructured.partition.pdf (hi_res strategy) to parse raw text, structural tables (HTML layout), and base64-encoded image payloads.
+
+Semantic Chunking: Applies chunk_by_title to group related elements under common document sections while enforcing character limits (max_characters=3000).
+
+Redis Payload Offloading:
+
+Tables: HTML tables are converted to Markdown via markdownify and saved to Redis hash keys (tbl:<chunk_uuid>).
+
+Images & Figures: Full visual figures and individual atomic images are converted to raw binary and cached in Redis (fig:<chunk_uuid> and img:<chunk_uuid>).
+
+AI Summary Enhancement: Calls a Groq LLM (qwen/qwen3.6-27b) to synthesize a searchable summary for chunks containing mixed content (text + tables + images), ensuring non-text elements are indexed effectively into vector space.
+
+Vector Store & Checkpoint Export: Stores processed Document objects into a local ChromaDB vector store (dbv1/chroma_db) using HuggingFaceEmbeddings (all-MiniLM-L6-v2) and writes an audit log to chunks_export.json.
+
+*4. Retrieval & Generation Pipeline (RetrivalPipline.py)*
+
+The retrieval pipeline executes a multi-stage search strategy across ChromaDB and BM25, followed by re-ranking and contextual generation.Multi-Query Expansion: Accepts a user prompt and uses ChatGroq with JSON structured output (MultiQueryOutput) to generate 3 distinct search variations (Financial/Domain, Product/Service, and Strategic angles).
+
+Hybrid Ensemble Retrieval: Combines sparse lexical search (BM25Retriever) and dense vector search (Maximal Marginal Relevance / MMR) via an EnsembleRetriever with a 30/70 weighting split.Reciprocal Rank Fusion (RRF): Merges and ranks retrieved documents across all generated multi-queries based on relative position scores ($RRF = \sum \frac{1}{k + r}$).
+
+FlashRank Cross-Encoder Re-Ranking: Uses ms-marco-TinyBERT-L-2-v2 to re-score fused candidates against the original user prompt for precise context alignment.
+
+Context Trimming & Session QA: Enforces a strict character threshold (12,000 chars max) to prevent LLM rate/context limits, then generates an answer using RunnableWithMessageHistory.Citation & Payload Hydration: Exports rich citation metadata (citations.json) by looking up the corresponding table markdown from Redis using chunk_uuid.
+
+*⚠️ Limitations of unstructured for Complex PDF Processing*
+While unstructured.partition.pdf works well for straightforward documents and simple layouts, it exhibits significant limitations when applied to dense visual or academic documents:
+
+Academic & Multi-Column Layout Failures: Multi-column research papers, side-by-side text blocks, and floating figures often cause unstructured to read text out of order or lose sentence continuity across columns.
+
+Complex Table Parsing Errors: Multi-header tables, merged cells, nested sub-tables, and borderless matrices frequently fail during HTML conversion, leading to corrupted or missing tabular data.
+
+High Memory & CPU Overhead: The hi_res strategy relies on local object-detection models (LayoutLM/YOLOX) and OCR tools (Tesseract), which drastically slow down execution and consume heavy memory resources during local execution.
+
+Mathematical & Visual Notation Inaccuracy: Complex equations, LaTeX formulas, scientific charts, and infographics cannot be natively rendered or parsed into structured text representations.
+
+================================================================================
+*COMMERCIAL OCR & VISION ALTERNATIVES FOR COMPLEX DOCUMENTS*
+================================================================================
+
+*[1] AWS Textract*
+    • Solution Type: Cloud OCR / AI
+    • Strengths    : Dedicated Tables & Forms API extracts cell coordinates, merged spans, and structural parentage accurately.
+    • Primary Use  : 10-K financial statements, tax forms, invoices.
+
+--------------------------------------------------------------------------------
+
+*[2] Azure AI Document Intelligence*
+    • Solution Type: Cloud Document AI
+    • Strengths    : Superior layout detection, reading order identification, and Markdown output option via Layout API.
+    • Primary Use  : Dense multi-column research papers, medical records.
+
+--------------------------------------------------------------------------------
+
+*[3] Google Cloud Document AI*
+    • Solution Type: Cloud Document AI
+    • Strengths    : Specialized pre-trained processors for contracts, forms, and dense technical publications.
+    • Primary Use  : Enterprise document processing at scale.
+
+--------------------------------------------------------------------------------
+
+*[4] LlamaParse (LlamaIndex)*
+    • Solution Type: Vision-Based Parser
+    • Strengths    : Uses multimodal parsing to directly transform complex PDFs (including embedded charts) into clean Markdown.
+    • Primary Use  : RAG pipelines with dense tables, math formulas, and charts.
+
+--------------------------------------------------------------------------------
+
+*[5] Anthropic Claude / GPT-4o Vision*
+    • Solution Type: Multimodal LLMs
+    • Strengths    : Direct page image parsing allows the LLM to write exact Markdown representation of complex visual diagrams and charts.
+    • Primary Use  : Infographics, visual research papers, handwritten notes.
